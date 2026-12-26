@@ -1,5 +1,9 @@
 # ADR: AWS deployment for TechCards SRS
 
+> **Proposed amendment:** the [AWS pilot](AWS_PILOT.md) replaces the Fargate, API
+> Gateway and Cognito runtime below with EC2 and Cloudflare Access. The data,
+> secrets, logging and recovery rules here still apply.
+
 **Status:** Proposed. Design for a single invited learner in one AWS region.
 The account, region, domain, and spending ceiling require owner approval before
 provisioning. Use synthetic study data throughout the pilot, including

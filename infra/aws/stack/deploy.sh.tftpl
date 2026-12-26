@@ -1,0 +1,96 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+digest='{{ ImageDigest }}'
+migrate='{{ Migrate }}'
+region='${region}'
+repository='${repository_url}'
+image="$repository@$digest"
+
+test -f /opt/techcards/host-ready || { echo "Host setup has not finished"; exit 1; }
+install -d -m 0755 /opt/techcards
+install -d -m 0700 /run/techcards
+cd /opt/techcards
+
+echo '${compose_b64}' | base64 -d > compose.yaml
+echo '${caddyfile_b64}' | base64 -d > Caddyfile
+echo '${readiness_b64}' | base64 -d > readiness.sh
+chmod 0644 Caddyfile
+chmod 0755 readiness.sh
+
+secret() {
+  aws secretsmanager get-secret-value --region "$region" --secret-id "$1" \
+    --query SecretString --output text
+}
+
+database_env() {
+  local url
+  url=$(secret "$1")
+  case "$url" in
+    postgresql+psycopg://*sslmode=verify-full*) ;;
+    *) echo "$1 must be a postgresql+psycopg URL with sslmode=verify-full"; exit 1 ;;
+  esac
+  case "$url" in
+    *sslrootcert=/etc/ssl/rds/ca.pem*) ;;
+    *) echo "$1 must set sslrootcert=/etc/ssl/rds/ca.pem"; exit 1 ;;
+  esac
+  printf 'DATABASE_URL=%s\n' "$url" > "$2"
+}
+
+database_env '${app_secret}' /run/techcards/api.env
+database_env '${migration_secret}' /run/techcards/migrate.env
+token=$(secret '${tunnel_secret}')
+printf 'TUNNEL_TOKEN=%s\n' "$token" > /run/techcards/tunnel.env
+
+previous=none
+if [ -f .env ]; then
+  previous=$(sed -n 's/^API_IMAGE=.*@//p' .env)
+fi
+
+registry=$(dirname "$repository")
+aws ecr get-login-password --region "$region" \
+  | docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1
+trap 'docker logout "$registry" >/dev/null 2>&1; rm -f /run/techcards/migrate.env' EXIT
+docker pull --quiet "$image"
+
+printf 'API_IMAGE=%s\nAWS_REGION=%s\nLOG_GROUP=%s\nPILOT_NAME=%s\n' \
+  "$image" "$region" '${log_group}' '${name}' > .env.next
+
+# The running containers stay untouched until the migration succeeds.
+if [ "$migrate" = true ]; then
+  docker compose --env-file .env.next run --rm --quiet-pull migrate
+fi
+
+mv .env.next .env
+rm -f /run/techcards/migrate.env
+docker compose up -d --remove-orphans
+# Pick up Caddyfile edits, which do not change the container definition.
+docker compose restart caddy
+
+cat > /etc/systemd/system/techcards-readiness.service <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/opt/techcards/readiness.sh
+UNIT
+cat > /etc/systemd/system/techcards-readiness.timer <<'UNIT'
+[Timer]
+OnBootSec=${readiness_interval}
+OnUnitActiveSec=${readiness_interval}
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now techcards-readiness.timer
+
+for _ in $(seq 1 20); do
+  if /opt/techcards/readiness.sh --check-only; then
+    echo "Serving $digest (previous: $previous)"
+    docker image prune -af --filter until=720h >/dev/null
+    exit 0
+  fi
+  sleep 3
+done
+echo "Not ready after rollout of $digest. Previous digest: $previous"
+docker compose ps
+exit 1

@@ -1,11 +1,19 @@
-# Private PostgreSQL foundation
+# AWS pilot infrastructure
 
-This Terraform root implements the first slice of [the AWS ADR](../../docs/AWS_ARCHITECTURE.md).
+This Terraform root provisions the pilot described in the
+[specification and runbook](../../docs/AWS_PILOT.md): the private database below,
+plus one outbound-only EC2 instance (`runtime.tf`, `iam.tf`), its deploy document
+(`deploy.tf`, `stack/`), empty secrets (`secrets.tf`) and alerts
+(`monitoring.tf`).
+
+## Private PostgreSQL foundation
+
+The database files implement the first slice of [the AWS ADR](../../docs/AWS_ARCHITECTURE.md).
 It uses one Single-AZ PostgreSQL 16 instance and two isolated database subnets
 in different Availability Zones ([Runtime decision](../../docs/AWS_ARCHITECTURE.md#runtime-decision)
 and [Authentication and trust boundaries](../../docs/AWS_ARCHITECTURE.md#authentication-and-trust-boundaries)).
-There are no internet routes. PostgreSQL accepts traffic only from the
-dedicated future API and migration security groups. Keep group attachment
+The database subnets have no internet routes. PostgreSQL accepts traffic only from the
+dedicated API and migration security groups. Keep group attachment
 restricted to those workloads and preserve the AZ list order across runs.
 The fixed pilot CIDR is `10.26.0.0/16`. Check overlap before connecting other
 networks. Confirm regional support for the assumed `db.t4g.micro` instance and
@@ -13,14 +21,9 @@ networks. Confirm regional support for the assumed `db.t4g.micro` instance and
 
 RDS enforces TLS and manages its master password in Secrets Manager. Terraform
 stores the secret reference. Future DB clients must use `sslmode=verify-full`
-with the RDS CA and endpoint hostname. The separately authorized private
-admin path, API and migration DB roles and URL secrets, and workload IAM are
-follow-up work. See [Roles and secrets](../../docs/AWS_ARCHITECTURE.md#roles-and-secrets).
-
-ECS/Fargate, private endpoints, the authenticated edge, CloudWatch logging and
-alarms, and budget alerts are follow-ups. The future edge must publish only
-the four routes listed in the ADR. Keep `/errors`, audio and pronunciation
-local. The audio bucket and Polly permissions remain deferred under
+with the RDS CA and endpoint hostname. The owner creates the API and migration
+roles with `sql/roles.sql` and stores their URLs as described in the runbook.
+The audio bucket and Polly permissions remain deferred under
 [Data and audio](../../docs/AWS_ARCHITECTURE.md#data-and-audio).
 
 ## Local checks
@@ -31,6 +34,7 @@ From this directory, use Terraform 1.10 or later in the 1.x series.
 terraform fmt -check
 terraform init -backend=false
 terraform validate
+terraform test
 ```
 
 ## Plan and apply after owner approval
@@ -48,8 +52,8 @@ Follow the [S3 backend permissions](https://developer.hashicorp.com/terraform/la
 Use short-lived credentials outside Terraform configuration. Keep the backend
 outside this stack's lifecycle.
 
-In a fresh working directory at the reviewed revision, set the five inputs in
-an ignored `pilot.tfvars` file. Reserve an unused final snapshot identifier.
+In a fresh working directory at the reviewed revision, copy
+`pilot.tfvars.example` to an ignored `pilot.tfvars` file and set its inputs. Reserve an unused final snapshot identifier.
 Pin and review the resolved provider lock file before deployment. With the
 approved provisioning identity, run and review the plan before applying it.
 Keep saved plans, state and backend metadata private.
