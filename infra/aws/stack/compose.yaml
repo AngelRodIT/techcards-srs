@@ -1,0 +1,78 @@
+# Pilot stack. The SSM deploy document writes this file, the .env file next to
+# it and the secret env files under /run/techcards.
+name: techcards
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: awslogs
+    options:
+      awslogs-region: ${AWS_REGION:?}
+      awslogs-group: ${LOG_GROUP:?}
+      tag: "{{.Name}}"
+
+services:
+  migrate:
+    <<: *service
+    image: ${API_IMAGE:?}
+    profiles: [migrate]
+    restart: "no"
+    env_file: [/run/techcards/migrate.env]
+    volumes: ["/opt/techcards/rds-ca.pem:/etc/ssl/rds/ca.pem:ro"]
+    networks: [backend]
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *service
+    image: ${API_IMAGE:?}
+    env_file: [/run/techcards/api.env]
+    environment:
+      GENERATOR_PROVIDER: mock
+      POLLY_ENABLED: "false"
+      INTERVIEW_TRUST_COMPOSE_GATEWAY: "false"
+    volumes: ["/opt/techcards/rds-ca.pem:/etc/ssl/rds/ca.pem:ro"]
+    tmpfs: [/tmp]
+    networks: [backend]
+    # Loopback on the instance: reachable only through SSM port forwarding.
+    ports: ["127.0.0.1:8000:8000"]
+    # Access logs would record raw URLs and query strings.
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --no-access-log
+      - --no-proxy-headers
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  caddy:
+    <<: *service
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # The binary carries a file capability, so exec fails if it is dropped.
+    cap_add: [NET_BIND_SERVICE]
+    volumes: ["/opt/techcards/Caddyfile:/etc/caddy/Caddyfile:ro"]
+    tmpfs: [/data, /config]
+    networks: [edge, backend]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # On the edge network only, so it can reach Caddy but not the API directly.
+  cloudflared:
+    <<: *service
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    env_file: [/run/techcards/tunnel.env]
+    networks: [edge]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on: [caddy]
+
+networks:
+  edge:
+  backend:

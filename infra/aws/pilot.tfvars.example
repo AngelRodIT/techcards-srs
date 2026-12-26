@@ -1,0 +1,8 @@
+# Copy to pilot.tfvars (ignored by git) and replace every value.
+account_id                = "000000000000"
+region                    = "us-east-1"
+name                      = "techcards-pilot"
+database_azs              = ["us-east-1a", "us-east-1b"]
+final_snapshot_identifier = "techcards-pilot-final-1"
+alert_email               = "owner@example.com"
+monthly_budget_usd        = 40

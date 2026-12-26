@@ -1,0 +1,59 @@
+# Route allowlist behind Cloudflare Tunnel. Cloudflare terminates public HTTPS
+# and enforces the login. Anything not listed here is a 404.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	@home {
+		method GET HEAD
+		path / /ui
+	}
+	redir @home /ui/ 302
+
+	@ui {
+		method GET HEAD
+		path /ui/*
+	}
+	@read {
+		method GET
+		path /health /decks /cards /templates /analytics/learning /study/next
+	}
+	@due {
+		method GET
+		path_regexp ^/decks/[0-9]+/due$
+	}
+	@study {
+		method POST
+		path_regexp ^/study/[0-9]+/(reveal|grade)$
+	}
+
+	handle @ui {
+		reverse_proxy api:8000
+	}
+	handle @read {
+		reverse_proxy api:8000
+	}
+	handle @due {
+		reverse_proxy api:8000
+	}
+	handle @study {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy api:8000
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
